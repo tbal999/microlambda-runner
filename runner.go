@@ -25,6 +25,11 @@
 // Each call gets a context that is cancelled when the client goes away or the
 // timeout ($FN_TIMEOUT, a Go duration, default 30s) runs out. Pass it on to
 // outgoing calls, e.g. with http.NewRequestWithContext.
+//
+// A function that also does work of its own, outside of requests (a bot, a
+// poller, a queue consumer, a timer), implements Worker as well. Serve calls
+// its Run alongside the HTTP server; see Worker. On microlambda that wants
+// ALWAYS_ON=yes in fn.conf, or Run stops whenever the function goes idle.
 package runner
 
 import (
@@ -50,6 +55,23 @@ const MaxBodyBytes = 1 << 20
 // Plugin is what a function implements.
 type Plugin interface {
 	Execute(ctx context.Context, req *ExecuteRequest) (*ExecuteResponse, error)
+}
+
+// Worker is what a function implements, as well as Plugin, to do work of its
+// own outside of requests. Serve calls Run once, in its own goroutine, as it
+// starts serving:
+//   - ctx is cancelled when the function stops (a deploy, fn stop, a
+//     shutdown, or going idle). Return soon after: about 5 seconds later the
+//     process exits anyway.
+//   - Returning an error, or panicking, stops the function with an error, so
+//     on microlambda it starts again a few seconds later. Do that when the
+//     work can't go on, e.g. a connection that won't come back.
+//   - Returning nil ends the work but not the function: it keeps answering
+//     requests.
+//
+// Execute and Run run concurrently, so guard any state they share.
+type Worker interface {
+	Run(ctx context.Context) error
 }
 
 // ExecuteRequest is one call to the function.
@@ -142,9 +164,10 @@ func writeJSON(w http.ResponseWriter, status int, v *ExecuteResponse) {
 	}
 }
 
-// Serve runs the function's HTTP server until SIGINT or SIGTERM (or, under
-// socket activation, until it has been idle for $FN_IDLE_TIMEOUT), then shuts
-// down gracefully. It only returns by exiting the process.
+// Serve runs the function's HTTP server, and its Run if it is a Worker, until
+// SIGINT or SIGTERM (or, under socket activation, until it has been idle for
+// $FN_IDLE_TIMEOUT), then shuts down gracefully. It only returns by exiting
+// the process: with status 1 if Run failed.
 func Serve(p Plugin) {
 	timeout, err := envDuration("FN_TIMEOUT", 30*time.Second, false)
 	if err != nil {
@@ -168,10 +191,58 @@ func Serve(p Plugin) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, l, Handler(p, timeout), timeout, idle); err != nil {
+	var workErr <-chan error
+	var workDone <-chan struct{}
+	wctx, wcancel := context.WithCancel(ctx)
+	if w, ok := p.(Worker); ok {
+		if idle > 0 {
+			log.Printf("Run stops whenever this function goes idle (after %v without a request); "+
+				"set ALWAYS_ON=yes in fn.conf to keep it running", idle)
+		}
+		workErr, workDone = startWorker(wctx, w)
+	}
+	err = serve(ctx, l, Handler(p, timeout), timeout, idle, workErr)
+	wcancel()
+	if workDone != nil {
+		select {
+		case <-workDone:
+		case <-time.After(5 * time.Second):
+			log.Printf("Run didn't return within 5s of its context being cancelled")
+		}
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 	os.Exit(0)
+}
+
+// startWorker calls w.Run in a goroutine. A failure is sent on errc unless
+// ctx was already cancelled (then the function is stopping anyway); done is
+// closed when Run returns.
+func startWorker(ctx context.Context, w Worker) (errc <-chan error, done <-chan struct{}) {
+	ec := make(chan error, 1)
+	dc := make(chan struct{})
+	go func() {
+		defer close(dc)
+		err := runWorker(ctx, w)
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			ec <- err
+		default:
+			log.Printf("Run returned; still serving requests")
+		}
+	}()
+	return ec, dc
+}
+
+func runWorker(ctx context.Context, w Worker) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("panic: %v", v)
+		}
+	}()
+	return w.Run(ctx)
 }
 
 // envDuration reads a Go duration such as "30s" from the environment.
@@ -222,9 +293,10 @@ func listen() (l net.Listener, activated bool, err error) {
 	return l, false, err
 }
 
-// serve runs h on l until ctx is done or, if idle > 0, until no request has
-// been in flight for idle. Then it shuts down gracefully.
-func serve(ctx context.Context, l net.Listener, h http.Handler, timeout, idle time.Duration) error {
+// serve runs h on l until ctx is done, a Worker's Run fails (an error on
+// workErr, which may be nil), or, if idle > 0, until no request has been in
+// flight for idle. Then it shuts down gracefully.
+func serve(ctx context.Context, l net.Listener, h http.Handler, timeout, idle time.Duration, workErr <-chan error) error {
 	tracker := &idleTracker{last: time.Now()}
 	srv := &http.Server{
 		Handler:           tracker.wrap(h),
@@ -240,19 +312,23 @@ func serve(ctx context.Context, l net.Listener, h http.Handler, timeout, idle ti
 	if idle > 0 {
 		idleC = tracker.watch(ctx, idle)
 	}
+	var failed error
 	select {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
 	case <-idleC:
 		log.Printf("no requests for %v; exiting until the next one", idle)
+	case err := <-workErr:
+		failed = fmt.Errorf("Run failed: %w", err)
+		log.Printf("%v; stopping", failed)
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout+10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
-	return nil
+	return failed
 }
 
 // idleTracker knows how many requests are in flight and when the last ended.

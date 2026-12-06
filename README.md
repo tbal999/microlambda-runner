@@ -40,6 +40,31 @@ Return `(resp, nil)` when the function ran (HTTP 200, even with `Success: false`
 
 Deploy it from the console, or from scripts and CI with the [API](https://console.lite.fern91.com/api). The SDK has no dependencies outside the standard library.
 
+## Background work
+
+A function that also does work of its own, outside of requests (a bot, a poller, a queue consumer, a timer), adds a `Run` method. `Serve` calls it once, alongside the HTTP server:
+
+```go
+func (f *Fn) Run(ctx context.Context) error {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil // the function is stopping: a deploy, fn stop, a shutdown
+		case <-tick.C:
+			f.check(ctx)
+		}
+	}
+}
+```
+
+- Returning an error (or panicking) stops the function with an error, and microlambda starts it again a few seconds later.
+- Returning `nil` ends the work, and the function keeps answering requests.
+- `Execute` and `Run` run at the same time, so guard anything they share with a mutex.
+
+On microlambda, set `ALWAYS_ON=yes` in the function's `fn.conf`. Without it the function sleeps after a few minutes without a request, and `Run` stops with it. Always-on functions start when the server boots, never sleep, and are restarted if they exit. Each person can have one always-on function.
+
 ## Examples
 
 - [examples/kv](examples/kv): a key-value store that keeps its data on the function's disk and takes writes only with a secret key, plus `deploy.sh`, which creates, configures and deploys it through the API.

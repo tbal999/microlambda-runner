@@ -151,7 +151,7 @@ func startServe(t *testing.T, ctx context.Context, h http.Handler, idle time.Dur
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, l, h, 5*time.Second, idle) }()
+	go func() { done <- serve(ctx, l, h, 5*time.Second, idle, nil) }()
 	return "http://" + l.Addr().String(), done
 }
 
@@ -292,5 +292,96 @@ func TestEnvDuration(t *testing.T) {
 		if (err != nil) != c.bad || (!c.bad && got != c.want) {
 			t.Errorf("%q zeroOK=%v: got %v, %v", c.val, c.zeroOK, got, err)
 		}
+	}
+}
+
+type workerFunc func(context.Context) error
+
+func (f workerFunc) Run(ctx context.Context) error { return f(ctx) }
+
+// serveWithWorker runs serve with w's Run alongside, the way Serve does.
+func serveWithWorker(t *testing.T, ctx context.Context, w Worker) (url string, done <-chan error, workDone <-chan struct{}) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wctx, wcancel := context.WithCancel(ctx)
+	workErr, workDone := startWorker(wctx, w)
+	d := make(chan error, 1)
+	go func() {
+		err := serve(ctx, l, okHandler(0), 5*time.Second, 0, workErr)
+		wcancel()
+		d <- err
+	}()
+	return "http://" + l.Addr().String(), d, workDone
+}
+
+func TestWorkerFailureStopsServe(t *testing.T) {
+	_, done, _ := serveWithWorker(t, context.Background(), workerFunc(func(context.Context) error {
+		return errors.New("lost the connection")
+	}))
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "Run failed: lost the connection") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a failed Run didn't stop the server")
+	}
+}
+
+func TestWorkerPanicIsAFailure(t *testing.T) {
+	_, done, _ := serveWithWorker(t, context.Background(), workerFunc(func(context.Context) error {
+		panic("boom")
+	}))
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "panic: boom") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a panicking Run didn't stop the server")
+	}
+}
+
+func TestWorkerReturningNilKeepsServing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	url, done, workDone := serveWithWorker(t, ctx, workerFunc(func(context.Context) error { return nil }))
+	<-workDone
+	time.Sleep(100 * time.Millisecond)
+	res, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("stopped serving after Run returned nil: %v", err)
+	}
+	res.Body.Close()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkerIsCancelledOnStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	url, done, workDone := serveWithWorker(t, ctx, workerFunc(func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err() // an error, but the function is stopping anyway
+	}))
+	<-started
+	res, err := http.Get(url) // requests are served while Run runs
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("stopping counted as a failure: %v", err)
+	}
+	select {
+	case <-workDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run's context wasn't cancelled")
 	}
 }
