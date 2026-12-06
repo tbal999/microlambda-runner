@@ -40,6 +40,19 @@ Return `(resp, nil)` when the function ran (HTTP 200, even with `Success: false`
 
 Deploy it from the console, or from scripts and CI with the [API](https://console.lite.fern91.com/api). The SDK has no dependencies outside the standard library.
 
+### Before you deploy
+
+microlambda builds what you send with `go build` and nothing else: it doesn't fix imports or run your tests. Run these locally, or as steps in CI before the deploy:
+
+```bash
+go install golang.org/x/tools/cmd/goimports@latest   # once
+goimports -w .      # add missing imports, remove unused ones, format
+go vet ./...
+go test ./...
+```
+
+The console's editor does run new functions' `.go` files through goimports when you save them, until the first deploy. It can only fix standard-library imports there, because it can't see your modules. Locally, goimports can see them all.
+
 ## Background work
 
 A function that also does work of its own, outside of requests (a bot, a poller, a queue consumer, a timer), adds a `Run` method. `Serve` calls it once, alongside the HTTP server:
