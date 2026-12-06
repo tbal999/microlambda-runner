@@ -39,3 +39,7 @@ curl 'localhost:8080/?name=you'      # {"success":true,"output":{"greeting":"hel
 Return `(resp, nil)` when the function ran (HTTP 200, even with `Success: false`), and an error when it couldn't run at all (HTTP 500). The package documentation has the details.
 
 Deploy it from the console, or from scripts and CI with the [API](https://console.lite.fern91.com/api). The SDK has no dependencies outside the standard library.
+
+## License
+
+MIT: see [LICENSE](LICENSE).
