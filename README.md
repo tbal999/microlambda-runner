@@ -78,9 +78,12 @@ func (f *Fn) Run(ctx context.Context) error {
 
 On microlambda, set `ALWAYS_ON=yes` in the function's `fn.conf`. Without it the function sleeps after a few minutes without a request, and `Run` stops with it. Always-on functions start when the server boots, never sleep, and are restarted if they exit. Each person can have one always-on function.
 
+[examples/uptime](examples/uptime) is a complete one: an uptime monitor that checks a list of URLs every minute.
+
 ## Examples
 
 - [examples/kv](examples/kv): a key-value store that keeps its data on the function's disk and takes writes only with a secret key, plus `deploy.sh`, which creates, configures and deploys it through the API.
+- [examples/uptime](examples/uptime): an always-on uptime monitor. Its `Run` checks a list of URLs every minute without waiting for requests, keeps each site's history on the function's disk, and answers requests with the latest results. Shows `ALWAYS_ON=yes`, `EGRESS`, and secrets used as settings.
 
 ## The old import path
 
