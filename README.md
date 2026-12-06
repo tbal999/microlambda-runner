@@ -40,6 +40,10 @@ Return `(resp, nil)` when the function ran (HTTP 200, even with `Success: false`
 
 Deploy it from the console, or from scripts and CI with the [API](https://console.lite.fern91.com/api). The SDK has no dependencies outside the standard library.
 
+## Examples
+
+- [examples/kv](examples/kv): a key-value store that keeps its data on the function's disk and takes writes only with a secret key, plus `deploy.sh`, which creates, configures and deploys it through the API.
+
 ## The old import path
 
 Up to v0.1.1 the SDK was imported as `fern91.com/microlambda/runner`. Those versions still work, and microlambda still builds functions that use them, but new versions are only published here: change the import to `github.com/tbal999/microlambda-runner` and run `go mod tidy`.
