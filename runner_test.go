@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,16 @@ func TestNilResponseIs500(t *testing.T) {
 	p := pluginFunc(func(context.Context, *ExecuteRequest) (*ExecuteResponse, error) { return nil, nil })
 	if code, _ := do(t, p, "GET", "/", ""); code != 500 {
 		t.Fatalf("got %d", code)
+	}
+}
+
+func TestUnencodableOutputIs500(t *testing.T) {
+	p := pluginFunc(func(context.Context, *ExecuteRequest) (*ExecuteResponse, error) {
+		return &ExecuteResponse{Success: true, Output: math.NaN()}, nil
+	})
+	code, out := do(t, p, "GET", "/", "")
+	if code != 500 || out.Success || !strings.Contains(out.Message, "can't be encoded as JSON") {
+		t.Fatalf("got %d %+v", code, out)
 	}
 }
 

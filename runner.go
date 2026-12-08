@@ -180,10 +180,19 @@ func call(ctx context.Context, p Plugin, req *ExecuteRequest) (resp *ExecuteResp
 	return p.Execute(ctx, req)
 }
 
+// writeJSON encodes v before it writes anything, so a response that can't be
+// encoded (Output holding NaN, a channel or a func) answers 500 with the reason,
+// not an empty 200.
 func writeJSON(w http.ResponseWriter, status int, v *ExecuteResponse) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("encoding response: %v", err)
+		status = http.StatusInternalServerError
+		b, _ = json.Marshal(&ExecuteResponse{Message: "function's response can't be encoded as JSON: " + err.Error()})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(v); err != nil {
+	if _, err := w.Write(append(b, '\n')); err != nil {
 		log.Printf("writing response: %v", err)
 	}
 }
