@@ -100,10 +100,13 @@ On microlambda, `https://<host>/fn/<name>/swagger.json` arrives as `/swagger.jso
 - **There's no `FN_TIMEOUT` on their context:** `r.Context()` ends when the client goes away.
 - **Everything else is shared with `Execute`:** socket activation, going idle, the server's timeouts, and graceful shutdown.
 
+[examples/units](examples/units) is a complete one: a unit converter that serves its own Swagger UI page and an OpenAPI document generated from comments in its code.
+
 ## Examples
 
 - [examples/kv](examples/kv): a key-value store that keeps its data on the function's disk and takes writes only with a secret key, plus `deploy.sh`, which creates, configures and deploys it through the API.
 - [examples/uptime](examples/uptime): an always-on uptime monitor. Its `Run` checks a list of URLs every minute without waiting for requests, keeps each site's history on the function's disk, and answers requests with the latest results. Shows `ALWAYS_ON=yes`, `EGRESS`, and secrets used as settings.
+- [examples/units](examples/units): a unit converter with an API reference. Its `Routes` serves a Swagger UI page and a `swagger.json` that go-swagger generates from comments in the code, both embedded in the binary. Shows a JSON body as well as a query string.
 
 ## The old import path
 

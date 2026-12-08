@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · units</title>
+<!-- Swagger UI 5.36.0, the same files the microlambda console serves; the hashes
+     make the browser refuse them if the CDN ever hands out anything else -->
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css"
+      integrity="sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc" crossorigin="anonymous">
+<script src="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js"
+        integrity="sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+" crossorigin="anonymous" defer></script>
+<style>
+  /* the microlambda console's look: charcoal, terminal green, a little yellow */
+  :root {
+    --bg: #1c1c1c; --line: #363636; --fg: #e8e8e3; --text: #c9c9c3; --muted: #8f8f88;
+    --green: #8fd14f; --green-hi: #b4f27a; --yellow: #f0d65a;
+    --mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.6; }
+  a { color: var(--green); text-decoration: none; }
+  a:hover { color: var(--green-hi); text-decoration: underline; text-underline-offset: 3px; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.7rem 1.5rem;
+         border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 0.9rem; }
+  .brand { color: var(--fg); font-weight: 700; }
+  .brand .prompt { color: var(--yellow); margin-right: 0.45rem; }
+  .top nav a { color: var(--text); margin-left: 1.25rem; }
+  main { max-width: 1040px; margin: 0 auto; padding: 1.25rem 1.5rem 4rem; }
+  h1 { font-family: var(--mono); color: var(--fg); font-weight: 600; font-size: 1.55rem; margin: 1.25rem 0 0.6rem; }
+  code { font-family: var(--mono); font-size: 0.86rem; color: var(--fg); background: #262626;
+         border: 1px solid var(--line); border-radius: 4px; padding: 0.05rem 0.3rem; }
+  /* Swagger UI is styled for a light page, so it gets a light card */
+  /* color-scheme: light, or the browser draws its inputs for the dark page: white text on white */
+  #swagger-ui { color-scheme: light; margin-top: 1rem; background: #fff; color: #3b4151; border-radius: 10px; padding: 0.25rem 0 1rem; }
+  #swagger-ui a { color: #4990e2; }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand"><span class="prompt">~&gt;</span>units</span>
+  <nav><a href="./">the function</a><a href="swagger.json">OpenAPI</a><a href="https://console.lite.fern91.com/">microlambda</a></nav>
+</header>
+<main>
+  <h1>API reference</h1>
+  <p>Convert a value between units: temperature, length, mass, volume, speed, energy, time and data.
+    Press <strong>Try it out</strong> on a call to run it here. The same as OpenAPI: <a href="swagger.json">swagger.json</a>.</p>
+  <div id="swagger-ui"></div>
+</main>
+<script>
+  window.addEventListener("DOMContentLoaded", function () {
+    SwaggerUIBundle({
+      url: "swagger.json",   // relative: /fn/units/swagger.json, wherever the function lives
+      dom_id: "#swagger-ui",
+      deepLinking: true,
+      validatorUrl: null,
+    });
+  });
+</script>
+</body>
+</html>

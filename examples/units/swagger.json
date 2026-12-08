@@ -1,0 +1,244 @@
+{
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "schemes": [
+    "https"
+  ],
+  "swagger": "2.0",
+  "info": {
+    "description": "Convert a value between units: temperature, length, mass, volume, speed,\nenergy, time and data. Everything is computed locally; the function has no\noutbound network access.\n\nAsk with a query string (GET) or a JSON body (POST). Every answer is\nmicrolambda's envelope, {\"success\", \"message\", \"output\"}, with HTTP 200 even\nwhen success is false (an unknown unit, a value that isn't a number).",
+    "title": "units, a unit converter",
+    "version": "1.0.0"
+  },
+  "host": "lite.fern91.com",
+  "basePath": "/fn/units",
+  "paths": {
+    "/": {
+      "get": {
+        "description": "- from, to and value: convert, answering output.converts.\n- unit or category: the units of that category.\n- nothing: the list of categories.",
+        "tags": [
+          "units"
+        ],
+        "summary": "Convert a value, or list the units.",
+        "operationId": "convertGet",
+        "parameters": [
+          {
+            "type": "string",
+            "example": "km",
+            "x-go-name": "From",
+            "description": "The unit to convert from, such as km, f or kwh.",
+            "name": "from",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "example": "m",
+            "x-go-name": "To",
+            "description": "The unit to convert to, in the same category as from.",
+            "name": "to",
+            "in": "query"
+          },
+          {
+            "type": "number",
+            "format": "double",
+            "example": "5",
+            "x-go-name": "Value",
+            "description": "The value to convert.",
+            "name": "value",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "x-go-name": "Unit",
+            "description": "A category to list the units of: temperature, length, mass, volume,\nspeed, energy, time or data.",
+            "name": "unit",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "x-go-name": "Category",
+            "description": "The same as unit.",
+            "name": "category",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/unitsResponse"
+          }
+        }
+      },
+      "post": {
+        "description": "The same as from, to and value in the query string. A field in the body\nwins over the same one in the query string.",
+        "tags": [
+          "units"
+        ],
+        "summary": "Convert a value, sent as JSON.",
+        "operationId": "convertPost",
+        "parameters": [
+          {
+            "name": "Body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/convertRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/unitsResponse"
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Whether the function is up.",
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "convertRequest": {
+      "type": "object",
+      "title": "A conversion, sent as JSON.",
+      "required": [
+        "from",
+        "to",
+        "value"
+      ],
+      "properties": {
+        "from": {
+          "description": "The unit to convert from.",
+          "type": "string",
+          "x-go-name": "From",
+          "example": "km"
+        },
+        "to": {
+          "description": "The unit to convert to.",
+          "type": "string",
+          "x-go-name": "To",
+          "example": "m"
+        },
+        "value": {
+          "description": "The value to convert.",
+          "type": "number",
+          "format": "double",
+          "x-go-name": "Value",
+          "example": 5
+        }
+      },
+      "x-go-package": "github.com/tbal999/microlambda-runner/examples/units"
+    },
+    "convertResult": {
+      "type": "object",
+      "title": "A conversion: answered when from, to and value were given.",
+      "properties": {
+        "from": {
+          "description": "The unit converted from, lower-cased.",
+          "type": "string",
+          "x-go-name": "From",
+          "example": "km"
+        },
+        "result": {
+          "description": "The value in the unit converted to, to 10 significant figures.",
+          "type": "number",
+          "format": "double",
+          "x-go-name": "Result",
+          "example": 5000
+        },
+        "to": {
+          "description": "The unit converted to, lower-cased.",
+          "type": "string",
+          "x-go-name": "To",
+          "example": "m"
+        },
+        "value": {
+          "description": "The value converted.",
+          "type": "number",
+          "format": "double",
+          "x-go-name": "Value",
+          "example": 5
+        }
+      },
+      "x-go-package": "github.com/tbal999/microlambda-runner/examples/units"
+    },
+    "unitsOutput": {
+      "type": "object",
+      "title": "What the call answered. Which fields are present depends on the call.",
+      "properties": {
+        "categories": {
+          "description": "Every category: no parameters were given.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Categories"
+        },
+        "category": {
+          "description": "A category's name: unit or category was given.",
+          "type": "string",
+          "x-go-name": "Category"
+        },
+        "converts": {
+          "$ref": "#/definitions/convertResult"
+        },
+        "error": {
+          "description": "What went wrong, when success is false.",
+          "type": "string",
+          "x-go-name": "Error"
+        },
+        "is_temperature": {
+          "description": "Whether the category is temperature, which converts with an offset.",
+          "type": "boolean",
+          "x-go-name": "IsTemp"
+        },
+        "units": {
+          "description": "The category's units, symbol to name, such as \"km\": \"kilometre\".",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Units"
+        }
+      },
+      "x-go-package": "github.com/tbal999/microlambda-runner/examples/units"
+    }
+  },
+  "responses": {
+    "unitsResponse": {
+      "description": "microlambda's envelope around what the function answers.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "description": "Why it didn't, when success is false.",
+            "type": "string",
+            "x-go-name": "Message"
+          },
+          "output": {
+            "$ref": "#/definitions/unitsOutput"
+          },
+          "success": {
+            "description": "Whether the call worked.",
+            "type": "boolean",
+            "x-go-name": "Success"
+          }
+        }
+      }
+    }
+  }
+}

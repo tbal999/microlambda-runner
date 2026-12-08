@@ -1,0 +1,329 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	runner "github.com/tbal999/microlambda-runner"
+)
+
+// category holds a group of units that share a common base.
+// Each unit's toBase converts one unit into the base; fromBase converts the
+// base back into one unit. Working in the base keeps the math symmetric.
+type category struct {
+	name   string
+	units  map[string]unit
+	isTemp bool // temperature needs an offset, not pure scaling
+}
+
+type unit struct {
+	name     string
+	toBase   float64 // value in this unit * toBase = base
+	fromBase float64 // base * fromBase = value in this unit
+}
+
+var categories = map[string]*category{
+	"temperature": {
+		name:   "temperature",
+		isTemp: true,
+		units: map[string]unit{
+			"c": {name: "celsius", toBase: 1, fromBase: 1},
+			"k": {name: "kelvin", toBase: 1, fromBase: 1},
+			"f": {name: "fahrenheit", toBase: 5.0 / 9.0, fromBase: 9.0 / 5.0},
+		},
+	},
+	"length": {
+		name: "length",
+		units: map[string]unit{
+			"m":   {name: "metre", toBase: 1, fromBase: 1},
+			"mm":  {name: "millimetre", toBase: 0.001, fromBase: 1000},
+			"cm":  {name: "centimetre", toBase: 0.01, fromBase: 100},
+			"km":  {name: "kilometre", toBase: 1000, fromBase: 0.001},
+			"in":  {name: "inch", toBase: 0.0254, fromBase: 1 / 0.0254},
+			"ft":  {name: "foot", toBase: 0.3048, fromBase: 1 / 0.3048},
+			"mi":  {name: "mile", toBase: 1609.344, fromBase: 1 / 1609.344},
+			"nmi": {name: "nautical mile", toBase: 1852.0, fromBase: 1 / 1852.0},
+			"yd":  {name: "yard", toBase: 0.9144, fromBase: 1 / 0.9144},
+		},
+	},
+	"mass": {
+		name: "mass",
+		units: map[string]unit{
+			"kg": {name: "kilogram", toBase: 1, fromBase: 1},
+			"g":  {name: "gram", toBase: 0.001, fromBase: 1000},
+			"mg": {name: "milligram", toBase: 1e-6, fromBase: 1e6},
+			"lb": {name: "pound", toBase: 0.45359237, fromBase: 1 / 0.45359237},
+			"oz": {name: "ounce", toBase: 0.028349523125, fromBase: 1 / 0.028349523125},
+			"st": {name: "stone", toBase: 6.35029318, fromBase: 1 / 6.35029318},
+		},
+	},
+	"volume": {
+		name: "volume",
+		units: map[string]unit{
+			"l":     {name: "litre", toBase: 1, fromBase: 1},
+			"ml":    {name: "millilitre", toBase: 0.001, fromBase: 1000},
+			"gal":   {name: "US gallon", toBase: 3.785411784, fromBase: 1 / 3.785411784},
+			"fl_oz": {name: "US fluid ounce", toBase: 0.0295735295625, fromBase: 1 / 0.0295735295625},
+		},
+	},
+	"speed": {
+		name: "speed",
+		units: map[string]unit{
+			"m/s":  {name: "metre per second", toBase: 1, fromBase: 1},
+			"km/h": {name: "kilometre per hour", toBase: 1000.0 / 3600.0, fromBase: 3600.0 / 1000.0},
+			"mph":  {name: "mile per hour", toBase: 1609.344 / 3600.0, fromBase: 3600.0 / 1609.344},
+		},
+	},
+	"energy": {
+		name: "energy",
+		units: map[string]unit{
+			"j":    {name: "joule", toBase: 1, fromBase: 1},
+			"kj":   {name: "kilojoule", toBase: 1000, fromBase: 0.001},
+			"cal":  {name: "calorie (thermochemical)", toBase: 4.184, fromBase: 1 / 4.184},
+			"kcal": {name: "kilocalorie", toBase: 4184, fromBase: 1.0 / 4184.0},
+			"kwh":  {name: "kilowatt-hour", toBase: 3600000, fromBase: 1.0 / 3600000.0},
+		},
+	},
+	"time": {
+		name: "time",
+		units: map[string]unit{
+			"s":   {name: "second", toBase: 1, fromBase: 1},
+			"min": {name: "minute", toBase: 60, fromBase: 1.0 / 60.0},
+			"h":   {name: "hour", toBase: 3600, fromBase: 1.0 / 3600.0},
+			"d":   {name: "day", toBase: 86400, fromBase: 1.0 / 86400.0},
+			"w":   {name: "week", toBase: 604800, fromBase: 1.0 / 604800.0},
+		},
+	},
+	"data": {
+		name: "data",
+		units: map[string]unit{
+			"b":   {name: "byte", toBase: 1, fromBase: 1},
+			"kb":  {name: "kilobyte (decimal)", toBase: 1000, fromBase: 0.001},
+			"mb":  {name: "megabyte (decimal)", toBase: 1e6, fromBase: 1e-6},
+			"gb":  {name: "gigabyte (decimal)", toBase: 1e9, fromBase: 1e-9},
+			"tb":  {name: "terabyte (decimal)", toBase: 1e12, fromBase: 1e-12},
+			"bit": {name: "bit", toBase: 0.125, fromBase: 8},
+		},
+	},
+}
+
+// A conversion: answered when from, to and value were given.
+type convertResult struct {
+	// The value converted.
+	// example: 5
+	Value float64 `json:"value"`
+
+	// The unit converted from, lower-cased.
+	// example: km
+	From string `json:"from"`
+
+	// The unit converted to, lower-cased.
+	// example: m
+	To string `json:"to"`
+
+	// The value in the unit converted to, to 10 significant figures.
+	// example: 5000
+	Result float64 `json:"result"`
+}
+
+type categoryInfo struct {
+	Category string            `json:"category"`
+	IsTemp   bool              `json:"is_temperature"`
+	Units    map[string]string `json:"units"`
+}
+
+type errorOut struct {
+	Error string `json:"error"`
+}
+
+// convertBody is the JSON body form of a convert request. When both are
+// present, body fields win over query parameters.
+type convertBody struct {
+	From  string  `json:"from,omitempty"`
+	To    string  `json:"to,omitempty"`
+	Value float64 `json:"value,omitempty"`
+}
+
+// Fn is the plugin: Execute handles calls; Routes (docs.go) adds the API reference.
+type Fn struct{}
+
+func (Fn) Execute(ctx context.Context, req *runner.ExecuteRequest) (*runner.ExecuteResponse, error) {
+	// A JSON body may carry the same fields as the query parameters. The SDK
+	// does not merge the body into Parameters, so we read it here and prefer
+	// non-empty body values over query values.
+	from, to := req.Parameters["from"], req.Parameters["to"]
+	valueStr := req.Parameters["value"]
+
+	if len(req.Body) > 0 {
+		var b convertBody
+		if err := req.Decode(&b); err != nil {
+			msg := "request body is not valid JSON"
+			return &runner.ExecuteResponse{
+				Success: false,
+				Message: msg,
+				Output:  errorOut{Error: msg},
+			}, nil
+		}
+		if b.From != "" {
+			from = b.From
+		}
+		if b.To != "" {
+			to = b.To
+		}
+		if b.Value != 0 {
+			valueStr = strconv.FormatFloat(b.Value, 'f', -1, 64)
+		}
+	}
+
+	// No params: list the categories.
+	if len(req.Parameters) == 0 && len(req.Body) == 0 {
+		var cats []string
+		for name := range categories {
+			cats = append(cats, name)
+		}
+		sortStrings(cats)
+		return &runner.ExecuteResponse{
+			Success: true,
+			Output:  map[string]any{"categories": cats},
+		}, nil
+	}
+
+	// ?unit=length -> units of a category.
+	if p, ok := req.Parameters["unit"]; ok {
+		return &runner.ExecuteResponse{Success: true, Output: listCategory(p)}, nil
+	}
+
+	// ?category=temperature -> category metadata.
+	if p, ok := req.Parameters["category"]; ok {
+		return &runner.ExecuteResponse{Success: true, Output: listCategory(p)}, nil
+	}
+
+	// ?from=X&to=Y&value=N -> convert.
+	if from == "" || to == "" || valueStr == "" {
+		msg := "missing required parameters: from, to, and value"
+		return &runner.ExecuteResponse{
+			Success: false,
+			Message: msg,
+			Output:  errorOut{Error: msg},
+		}, nil
+	}
+
+	value, err := strconv.ParseFloat(valueStr, 64)
+	if err != nil {
+		msg := fmt.Sprintf("value %q is not a number", valueStr)
+		return &runner.ExecuteResponse{
+			Success: false,
+			Message: msg,
+			Output:  errorOut{Error: msg},
+		}, nil
+	}
+
+	res, ok := convert(from, to, value)
+	if !ok {
+		msg := fmt.Sprintf("unknown unit: %q or %q", from, to)
+		return &runner.ExecuteResponse{
+			Success: false,
+			Message: msg,
+			Output:  errorOut{Error: msg},
+		}, nil
+	}
+
+	return &runner.ExecuteResponse{
+		Success: true,
+		Output:  map[string]any{"converts": res},
+	}, nil
+}
+
+// convert converts value from `from` to `to`. ok=false if the units are unknown
+// or belong to different categories.
+func convert(from, to string, value float64) (convertResult, bool) {
+	from = strings.ToLower(strings.TrimSpace(from))
+	to = strings.ToLower(strings.TrimSpace(to))
+
+	var cat *category
+	for _, c := range categories {
+		if _, hasFrom := c.units[from]; !hasFrom {
+			continue
+		}
+		if _, hasTo := c.units[to]; !hasTo {
+			continue
+		}
+		cat = c
+		break
+	}
+	if cat == nil {
+		return convertResult{}, false
+	}
+
+	var result float64
+	if cat.isTemp {
+		// Route through celsius so the offset is applied correctly.
+		result = celsiusTo(to, celsiusOf(from, value))
+	} else {
+		result = value * cat.units[from].toBase * cat.units[to].fromBase
+	}
+
+	return convertResult{Value: value, From: from, To: to, Result: roundSigFigs(result, 10)}, true
+}
+
+// celsiusOf converts a temperature in unit u to celsius.
+func celsiusOf(u string, v float64) float64 {
+	switch u {
+	case "k":
+		return v - 273.15
+	case "f":
+		return (v - 32) * 5.0 / 9.0
+	default: // "c"
+		return v
+	}
+}
+
+// celsiusTo converts a celsius temperature to unit u.
+func celsiusTo(u string, c float64) float64 {
+	switch u {
+	case "k":
+		return c + 273.15
+	case "f":
+		return c*9.0/5.0 + 32
+	default: // "c"
+		return c
+	}
+}
+
+// roundSigFigs rounds v to sig significant figures to avoid float noise.
+func roundSigFigs(v float64, sig int) float64 {
+	if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return v
+	}
+	shift := math.Floor(math.Log10(math.Abs(v))) - float64(sig-1)
+	return math.Round(v/math.Pow(10, shift)) * math.Pow(10, shift)
+}
+
+// listCategory returns the units (and metadata) for a category name.
+func listCategory(name string) any {
+	name = strings.ToLower(strings.TrimSpace(name))
+	c, ok := categories[name]
+	if !ok {
+		return errorOut{Error: "unknown category: " + name}
+	}
+	units := make(map[string]string, len(c.units))
+	for k, u := range c.units {
+		units[k] = u.name
+	}
+	return categoryInfo{Category: c.name, IsTemp: c.isTemp, Units: units}
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+func main() {
+	runner.Serve(Fn{})
+}
