@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -139,33 +142,27 @@ type errorOut struct {
 	Error string `json:"error"`
 }
 
-// convertBody is the JSON body form of a convert request. When both are
-// present, body fields win over query parameters.
+// convertBody is the JSON body form of a convert request. A field in the body
+// wins over the same one in the query string.
 type convertBody struct {
-	From  string  `json:"from,omitempty"`
-	To    string  `json:"to,omitempty"`
-	Value float64 `json:"value,omitempty"`
+	From  string   `json:"from,omitempty"`
+	To    string   `json:"to,omitempty"`
+	Value *float64 `json:"value,omitempty"` // a pointer, so that 0 counts as given
 }
 
 // Fn is the plugin: Execute handles calls; Routes (docs.go) adds the API reference.
 type Fn struct{}
 
 func (Fn) Execute(ctx context.Context, req *runner.ExecuteRequest) (*runner.ExecuteResponse, error) {
-	// A JSON body may carry the same fields as the query parameters. The SDK
-	// does not merge the body into Parameters, so we read it here and prefer
-	// non-empty body values over query values.
+	// A JSON body may carry the same fields as the query string. The SDK
+	// doesn't merge the body into Parameters, so it's read here.
 	from, to := req.Parameters["from"], req.Parameters["to"]
 	valueStr := req.Parameters["value"]
-
+	var bodyValue *float64
 	if len(req.Body) > 0 {
 		var b convertBody
 		if err := req.Decode(&b); err != nil {
-			msg := "request body is not valid JSON"
-			return &runner.ExecuteResponse{
-				Success: false,
-				Message: msg,
-				Output:  errorOut{Error: msg},
-			}, nil
+			return fail(bodyError(err)), nil
 		}
 		if b.From != "" {
 			from = b.From
@@ -173,100 +170,121 @@ func (Fn) Execute(ctx context.Context, req *runner.ExecuteRequest) (*runner.Exec
 		if b.To != "" {
 			to = b.To
 		}
-		if b.Value != 0 {
-			valueStr = strconv.FormatFloat(b.Value, 'f', -1, 64)
-		}
+		bodyValue = b.Value
 	}
 
-	// No params: list the categories.
+	// Nothing at all: list the categories.
 	if len(req.Parameters) == 0 && len(req.Body) == 0 {
-		var cats []string
-		for name := range categories {
-			cats = append(cats, name)
-		}
-		sortStrings(cats)
 		return &runner.ExecuteResponse{
 			Success: true,
-			Output:  map[string]any{"categories": cats},
+			Output:  map[string]any{"categories": categoryNames()},
 		}, nil
 	}
 
-	// ?unit=length -> units of a category.
-	if p, ok := req.Parameters["unit"]; ok {
-		return &runner.ExecuteResponse{Success: true, Output: listCategory(p)}, nil
+	// ?unit=length or ?category=length: the units of a category.
+	for _, key := range []string{"unit", "category"} {
+		if name, ok := req.Parameters[key]; ok {
+			info, ok := describeCategory(name)
+			if !ok {
+				return fail(fmt.Sprintf("unknown category %q: it's one of %s",
+					name, strings.Join(categoryNames(), ", "))), nil
+			}
+			return &runner.ExecuteResponse{Success: true, Output: info}, nil
+		}
 	}
 
-	// ?category=temperature -> category metadata.
-	if p, ok := req.Parameters["category"]; ok {
-		return &runner.ExecuteResponse{Success: true, Output: listCategory(p)}, nil
+	// from, to and value: convert.
+	if from == "" || to == "" || (valueStr == "" && bodyValue == nil) {
+		return fail("missing required parameters: from, to, and value"), nil
+	}
+	var value float64
+	if bodyValue != nil {
+		value = *bodyValue
+	} else {
+		v, err := strconv.ParseFloat(valueStr, 64)
+		if err != nil {
+			return fail(fmt.Sprintf("value %q is not a number", valueStr)), nil
+		}
+		value = v
+	}
+	// ParseFloat accepts NaN and Inf, which JSON can't carry.
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return fail(fmt.Sprintf("value %v is not a finite number", value)), nil
 	}
 
-	// ?from=X&to=Y&value=N -> convert.
-	if from == "" || to == "" || valueStr == "" {
-		msg := "missing required parameters: from, to, and value"
-		return &runner.ExecuteResponse{
-			Success: false,
-			Message: msg,
-			Output:  errorOut{Error: msg},
-		}, nil
-	}
-
-	value, err := strconv.ParseFloat(valueStr, 64)
+	res, err := convert(from, to, value)
 	if err != nil {
-		msg := fmt.Sprintf("value %q is not a number", valueStr)
-		return &runner.ExecuteResponse{
-			Success: false,
-			Message: msg,
-			Output:  errorOut{Error: msg},
-		}, nil
+		return fail(err.Error()), nil
 	}
-
-	res, ok := convert(from, to, value)
-	if !ok {
-		msg := fmt.Sprintf("unknown unit: %q or %q", from, to)
-		return &runner.ExecuteResponse{
-			Success: false,
-			Message: msg,
-			Output:  errorOut{Error: msg},
-		}, nil
-	}
-
 	return &runner.ExecuteResponse{
 		Success: true,
 		Output:  map[string]any{"converts": res},
 	}, nil
 }
 
-// convert converts value from `from` to `to`. ok=false if the units are unknown
-// or belong to different categories.
-func convert(from, to string, value float64) (convertResult, bool) {
+// fail is an answer with success false and the reason in both message and
+// output.error.
+func fail(msg string) *runner.ExecuteResponse {
+	return &runner.ExecuteResponse{Success: false, Message: msg, Output: errorOut{Error: msg}}
+}
+
+// bodyError says what's wrong with a body that didn't decode: a field of the
+// wrong type, or not JSON at all.
+func bodyError(err error) string {
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) && te.Field != "" {
+		want := te.Type.String()
+		switch strings.TrimPrefix(want, "*") {
+		case "float64":
+			want = "number"
+		case "string":
+			want = "string"
+		}
+		return fmt.Sprintf("%q in the body should be a %s, not a JSON %s", te.Field, want, te.Value)
+	}
+	return "request body is not valid JSON"
+}
+
+// convert converts value from one unit to another. It fails if a unit is
+// unknown, if the two are in different categories, or if the result is too
+// large for a float64.
+func convert(from, to string, value float64) (convertResult, error) {
 	from = strings.ToLower(strings.TrimSpace(from))
 	to = strings.ToLower(strings.TrimSpace(to))
 
-	var cat *category
-	for _, c := range categories {
-		if _, hasFrom := c.units[from]; !hasFrom {
-			continue
-		}
-		if _, hasTo := c.units[to]; !hasTo {
-			continue
-		}
-		cat = c
-		break
-	}
-	if cat == nil {
-		return convertResult{}, false
+	fromCat, toCat := categoryOfUnit(from), categoryOfUnit(to)
+	switch {
+	case fromCat == nil:
+		return convertResult{}, fmt.Errorf("unknown unit %q", from)
+	case toCat == nil:
+		return convertResult{}, fmt.Errorf("unknown unit %q", to)
+	case fromCat != toCat:
+		return convertResult{}, fmt.Errorf("can't convert %s (%s) to %s (%s): they measure different things",
+			from, fromCat.name, to, toCat.name)
 	}
 
 	var result float64
-	if cat.isTemp {
-		// Route through celsius so the offset is applied correctly.
+	if fromCat.isTemp {
+		// Through celsius, so that the offsets are applied.
 		result = celsiusTo(to, celsiusOf(from, value))
 	} else {
-		result = value * cat.units[from].toBase * cat.units[to].fromBase
+		// The factor first, so a large value doesn't overflow on the way.
+		result = value * (fromCat.units[from].toBase * fromCat.units[to].fromBase)
 	}
+	if math.IsInf(result, 0) || math.IsNaN(result) {
+		return convertResult{}, fmt.Errorf("%v %s is too large to give in %s", value, from, to)
+	}
+	return convertResult{Value: value, From: from, To: to, Result: roundSigFigs(result, 10)}, nil
+}
 
-	return convertResult{Value: value, From: from, To: to, Result: roundSigFigs(result, 10)}, true
+// categoryOfUnit is the category with unit u, or nil. No unit is in two.
+func categoryOfUnit(u string) *category {
+	for _, c := range categories {
+		if _, ok := c.units[u]; ok {
+			return c
+		}
+	}
+	return nil
 }
 
 // celsiusOf converts a temperature in unit u to celsius.
@@ -293,35 +311,38 @@ func celsiusTo(u string, c float64) float64 {
 	}
 }
 
-// roundSigFigs rounds v to sig significant figures to avoid float noise.
+// roundSigFigs rounds v to sig significant figures, which hides float noise
+// such as 98.60000000000001. It goes through the decimal text, because
+// scaling by a power of ten would bring the noise back.
 func roundSigFigs(v float64, sig int) float64 {
-	if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+	r, err := strconv.ParseFloat(strconv.FormatFloat(v, 'g', sig, 64), 64)
+	if err != nil {
 		return v
 	}
-	shift := math.Floor(math.Log10(math.Abs(v))) - float64(sig-1)
-	return math.Round(v/math.Pow(10, shift)) * math.Pow(10, shift)
+	return r
 }
 
-// listCategory returns the units (and metadata) for a category name.
-func listCategory(name string) any {
-	name = strings.ToLower(strings.TrimSpace(name))
-	c, ok := categories[name]
+// describeCategory is the units of a category, by name.
+func describeCategory(name string) (categoryInfo, bool) {
+	c, ok := categories[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {
-		return errorOut{Error: "unknown category: " + name}
+		return categoryInfo{}, false
 	}
 	units := make(map[string]string, len(c.units))
 	for k, u := range c.units {
 		units[k] = u.name
 	}
-	return categoryInfo{Category: c.name, IsTemp: c.isTemp, Units: units}
+	return categoryInfo{Category: c.name, IsTemp: c.isTemp, Units: units}, true
 }
 
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
+// categoryNames is every category's name, sorted.
+func categoryNames() []string {
+	names := make([]string, 0, len(categories))
+	for name := range categories {
+		names = append(names, name)
 	}
+	sort.Strings(names)
+	return names
 }
 
 func main() {
