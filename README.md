@@ -80,6 +80,26 @@ On microlambda, set `ALWAYS_ON=yes` in the function's `fn.conf`. Without it the 
 
 [examples/uptime](examples/uptime) is a complete one: an uptime monitor that checks a list of URLs every minute.
 
+## Paths of your own
+
+`Execute` answers on `/` and `/execute`. A function that should also answer on other paths, such as an OpenAPI document at `/swagger.json`, a webhook or a page, adds a `Routes` method. It gets the same `http.ServeMux` the SDK uses, before serving starts:
+
+```go
+func (f *Fn) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /swagger.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(spec)
+	})
+}
+```
+
+On microlambda, `https://<host>/fn/<name>/swagger.json` arrives as `/swagger.json`.
+
+- **Reserved paths:** `/`, `/execute` and `/healthz` stay as they are. Registering a pattern that clashes with them panics when the function starts. A catch-all such as `"/"` doesn't clash: it gets every other path.
+- **Your handlers write their own responses,** with no JSON envelope.
+- **There's no `FN_TIMEOUT` on their context:** `r.Context()` ends when the client goes away.
+- **Everything else is shared with `Execute`:** socket activation, going idle, the server's timeouts, and graceful shutdown.
+
 ## Examples
 
 - [examples/kv](examples/kv): a key-value store that keeps its data on the function's disk and takes writes only with a secret key, plus `deploy.sh`, which creates, configures and deploys it through the API.

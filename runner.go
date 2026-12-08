@@ -30,6 +30,9 @@
 // poller, a queue consumer, a timer), implements Worker as well. Serve calls
 // its Run alongside the HTTP server; see Worker. On microlambda that wants
 // ALWAYS_ON=yes in fn.conf, or Run stops whenever the function goes idle.
+//
+// A function that answers on paths of its own as well (/swagger.json, a
+// webhook) implements Router; see Router.
 package runner
 
 import (
@@ -74,6 +77,24 @@ type Worker interface {
 	Run(ctx context.Context) error
 }
 
+// Router is what a function implements, as well as Plugin, to answer on paths
+// of its own beside "/" and "/execute": an OpenAPI document at /swagger.json,
+// a webhook, a page. Handler calls Routes once, with the mux that already
+// holds the function's own routes:
+//   - Register patterns the way http.ServeMux takes them, such as
+//     "GET /swagger.json". On microlambda, a request to
+//     https://<host>/fn/<name>/swagger.json arrives as /swagger.json.
+//   - "/", "/execute" and "/healthz" are taken: a pattern that clashes with
+//     them panics as the function starts. A catch-all such as "/" doesn't
+//     clash, and those three still go where they always did.
+//   - These handlers write their own responses: no JSON envelope, and no
+//     $FN_TIMEOUT on their context (r.Context() ends when the client goes
+//     away). They share the server's timeouts, count as requests for going
+//     idle, and a panic in one ends only that request.
+type Router interface {
+	Routes(mux *http.ServeMux)
+}
+
 // ExecuteRequest is one call to the function.
 type ExecuteRequest struct {
 	// Method is "GET" or "POST".
@@ -115,6 +136,9 @@ func Handler(p Plugin, timeout time.Duration) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, "ok\n")
 	})
+	if r, ok := p.(Router); ok {
+		r.Routes(mux)
+	}
 	return mux
 }
 

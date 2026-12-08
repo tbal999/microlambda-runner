@@ -142,6 +142,95 @@ func TestHealthzAndUnknownPaths(t *testing.T) {
 	}
 }
 
+// routerPlugin is a Plugin that's a Router too.
+type routerPlugin struct {
+	pluginFunc
+	routes func(*http.ServeMux)
+}
+
+func (p routerPlugin) Routes(mux *http.ServeMux) { p.routes(mux) }
+
+func get(t *testing.T, h http.Handler, method, target string) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
+	return rec.Code, rec.Body.String()
+}
+
+func TestRouterAddsRoutes(t *testing.T) {
+	ran := 0
+	p := routerPlugin{
+		pluginFunc: func(context.Context, *ExecuteRequest) (*ExecuteResponse, error) {
+			ran++
+			return &ExecuteResponse{Success: true}, nil
+		},
+		routes: func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /swagger.json", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"openapi":"3.0.0"}`))
+			})
+		},
+	}
+	h := Handler(p, time.Second)
+	if code, body := get(t, h, "GET", "/swagger.json"); code != 200 || body != `{"openapi":"3.0.0"}` {
+		t.Fatalf("/swagger.json: %d %q", code, body)
+	}
+	if code, _ := get(t, h, "GET", "/"); code != 200 || ran != 1 {
+		t.Fatalf("/: %d, Execute ran %d times", code, ran)
+	}
+	if code, _ := get(t, h, "POST", "/execute"); code != 200 || ran != 2 {
+		t.Fatalf("/execute: %d, Execute ran %d times", code, ran)
+	}
+	if code, body := get(t, h, "GET", "/healthz"); code != 200 || body != "ok\n" {
+		t.Fatalf("/healthz: %d %q", code, body)
+	}
+	if code, _ := get(t, h, "GET", "/other"); code != 404 {
+		t.Fatalf("/other: %d", code)
+	}
+	if code, _ := get(t, h, "POST", "/swagger.json"); code != 405 {
+		t.Fatalf("POST /swagger.json: %d", code)
+	}
+}
+
+// A catch-all of the function's own leaves "/", "/execute" and "/healthz" alone.
+func TestRouterCatchAll(t *testing.T) {
+	ran := false
+	p := routerPlugin{
+		pluginFunc: func(context.Context, *ExecuteRequest) (*ExecuteResponse, error) {
+			ran = true
+			return &ExecuteResponse{Success: true}, nil
+		},
+		routes: func(mux *http.ServeMux) {
+			mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("mine")) })
+		},
+	}
+	h := Handler(p, time.Second)
+	if code, body := get(t, h, "GET", "/page/1"); code != 200 || body != "mine" {
+		t.Fatalf("/page/1: %d %q", code, body)
+	}
+	if code, _ := get(t, h, "GET", "/"); code != 200 || !ran {
+		t.Fatalf("/: %d, Execute ran: %v", code, ran)
+	}
+	if code, body := get(t, h, "GET", "/healthz"); code != 200 || body != "ok\n" {
+		t.Fatalf("/healthz: %d %q", code, body)
+	}
+}
+
+func TestRouterClashPanics(t *testing.T) {
+	p := routerPlugin{
+		pluginFunc: func(context.Context, *ExecuteRequest) (*ExecuteResponse, error) { return nil, nil },
+		routes: func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+		},
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("registering GET /healthz again should panic")
+		}
+	}()
+	Handler(p, time.Second)
+}
+
 // startServe runs serve on a fresh local listener and returns its URL and a
 // channel that receives serve's result.
 func startServe(t *testing.T, ctx context.Context, h http.Handler, idle time.Duration) (string, <-chan error) {
